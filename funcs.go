@@ -264,7 +264,7 @@ func createLoop[STATE any, EVENT any](
 		return nil, fmt.Errorf("error marshalling initial loop state: %w", err)
 	}
 	if string(initial) == "null" {
-		return nil, errors.New("Initial marshals to null, set a non-nil Initial value")
+		return nil, errors.New("initial state marshals to null, set a non-nil Initial value")
 	}
 
 	sf := servableFunc{
