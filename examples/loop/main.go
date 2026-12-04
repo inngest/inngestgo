@@ -39,21 +39,38 @@ func main() {
 				Checkpoint: checkpoint.ConfigSafe,
 				ID:         "loop-test",
 			},
-			Tick:    10 * time.Second,
-			Key:     "event.data.name",
-			Initial: S{},
+			Tick: 10 * time.Second,
+			Key:  "event.data.name",
+			Initial: S{
+				Name: "undefined",
+				Age:  0,
+			},
 		},
 		inngestgo.EventTrigger("foo", nil),
 		func(ctx context.Context, input inngestgo.LoopInput[E], state *S) error {
 			debug("state", state)
 
-			step.Run(ctx, "load-data", func(context.Context) (any, error) {
+			_, err := step.Run(ctx, "load-data", func(context.Context) (any, error) {
 				// you can run steps as usual.  just, don't modify
 				// state in a step.
 				return nil, nil
 			})
+			if err != nil {
+				return err
+			}
 
-			loop.Subscribe(ctx, "foo", "event/foo.bar")
+			// each "bar" event goes into the inbox and starts a run.
+			inbox, err := loop.Subscribe[E](ctx, "whatever", loop.SubscribeOpts{
+				Event: "bar",
+			})
+			if err != nil {
+				return err
+			}
+			events, err := inbox.Batch(ctx)
+			if err != nil {
+				return err
+			}
+			debug("inbox", events)
 
 			state.Age += 1
 			state.Name = input.Event.Name
