@@ -26,6 +26,10 @@ var (
 	defaultWSReadLimit int64 = 10 * 1024 * 1024 // 10MB
 
 	gatewayDrainReplacementTimeout = 10 * time.Second
+
+	// gatewayDialTimeout bounds opening the gateway websocket.  it starts
+	// after /v0/connect/start returns.
+	gatewayDialTimeout = 10 * time.Second
 )
 
 func (h *connectHandler) missedGatewayHeartbeatTolerance() int {
@@ -146,9 +150,6 @@ func (c *connection) logAttrs() []any {
 }
 
 func (h *connectHandler) prepareConnection(ctx context.Context, data connectionEstablishData, excludeGateways []string) (*connection, error) {
-	connectTimeout, cancelConnectTimeout := context.WithTimeout(ctx, 10*time.Second)
-	defer cancelConnectTimeout()
-
 	startTime := time.Now()
 
 	startRes, err := h.apiClient.start(ctx, data.hashedSigningKey, &connectproto.StartRequest{
@@ -172,6 +173,11 @@ func (h *connectHandler) prepareConnection(ctx context.Context, data connectionE
 		}
 		gatewayHost = &newGatewayHost
 	}
+
+	// the dial timeout starts only after /v0/connect/start returns.  a slow
+	// start request must not use up the time to open the websocket.
+	connectTimeout, cancelConnectTimeout := context.WithTimeout(ctx, gatewayDialTimeout)
+	defer cancelConnectTimeout()
 
 	// Establish WebSocket connection to one of the gateways
 	ws, _, err := websocket.Dial(connectTimeout, gatewayHost.String(), &websocket.DialOptions{
