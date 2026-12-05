@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/inngest/inngest/pkg/enums"
@@ -330,6 +331,65 @@ func TestClient_Checkpoint_InstanceIDHeader(t *testing.T) {
 				assert.Equal(t, []string{tt.expected}, received)
 			} else {
 				assert.Empty(t, received)
+			}
+		})
+	}
+}
+
+// TestNewUsesHTTPClient checks that checkpoint requests use the given HTTP
+// client, and keep the 30 second timeout when the client sets none.
+func TestNewUsesHTTPClient(t *testing.T) {
+	transport := &http.Transport{}
+	tests := []struct {
+		name          string
+		client        *http.Client
+		wantTimeout   time.Duration
+		wantTransport http.RoundTripper
+		wantSame      bool
+	}{
+		{
+			name:        "nil client times out after 30s",
+			wantTimeout: 30 * time.Second,
+		},
+		{
+			name:        "default client times out after 30s",
+			client:      http.DefaultClient,
+			wantTimeout: 30 * time.Second,
+		},
+		{
+			name:          "client timeout and transport apply",
+			client:        &http.Client{Transport: transport, Timeout: 5 * time.Minute},
+			wantTimeout:   5 * time.Minute,
+			wantTransport: transport,
+			wantSame:      true,
+		},
+		{
+			name:          "client without timeout keeps transport and times out after 30s",
+			client:        &http.Client{Transport: transport},
+			wantTimeout:   30 * time.Second,
+			wantTransport: transport,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := require.New(t)
+			var before http.Client
+			if tt.client != nil {
+				before = *tt.client
+			}
+
+			cp := New(Opts{HTTPClient: tt.client}).(*checkpointer)
+			got := cp.client.httpClient
+
+			r.Equal(tt.wantTimeout, got.Timeout)
+			r.Equal(tt.wantTransport, got.Transport)
+			if tt.wantSame {
+				r.Same(tt.client, got)
+			}
+			if tt.client != nil {
+				// the caller's client must not change.
+				r.Equal(before.Timeout, tt.client.Timeout)
 			}
 		})
 	}

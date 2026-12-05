@@ -18,6 +18,10 @@ import (
 // cannot import the root package.
 const headerKeyInstanceID = "x-inngest-instance-id"
 
+// defaultTimeout bounds a checkpoint request when the HTTP client sets no
+// timeout of its own.
+const defaultTimeout = 30 * time.Second
+
 type Client struct {
 	primaryKey  string
 	fallbackKey string
@@ -37,9 +41,25 @@ func NewClient(apiURL, primaryKey, fallbackKey string) *Client {
 		fallbackKey: fallbackKey,
 		apiBaseURL:  apiURL,
 		instanceID:  env.ConnectInstanceID(),
-		httpClient:  &http.Client{Timeout: 30 * time.Second},
+		httpClient:  httpClientWithTimeout(nil),
 		useFallback: &atomic.Bool{},
 	}
+}
+
+// httpClientWithTimeout returns the client for checkpoint requests.  they use
+// hc's transport and timeout.  when hc is nil or sets no timeout, a request
+// times out after defaultTimeout, so a slow API cannot block a checkpoint
+// forever.
+func httpClientWithTimeout(hc *http.Client) *http.Client {
+	if hc == nil {
+		return &http.Client{Timeout: defaultTimeout}
+	}
+	if hc.Timeout > 0 {
+		return hc
+	}
+	c := *hc
+	c.Timeout = defaultTimeout
+	return &c
 }
 
 func (c *Client) checkpointURL(runID string) string {

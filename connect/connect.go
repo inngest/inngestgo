@@ -112,6 +112,10 @@ type Opts struct {
 	// APIBaseURL is the Inngest API that the worker calls to start a
 	// connection, flush replies, and load function state.
 	APIBaseURL string
+	// HTTPClient loads function state from the API when a request is too
+	// large to send over the websocket.  its Timeout and Transport apply to
+	// those requests.  nil uses a client with no timeout.
+	HTTPClient *http.Client
 	// IsDev lets Connect run without a signing key, which the dev server
 	// does not need.
 	IsDev bool
@@ -151,6 +155,11 @@ func Connect(ctx context.Context, opts Opts, invokers map[string]FunctionInvoker
 	// second lookup can return a different hostname or env var.
 	instanceID := connectworker.ResolveInstanceID(opts.InstanceID)
 
+	httpClient := opts.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{}
+	}
+
 	return connectworker.Connect(ctx, connectworker.Opts{
 		Env:                             opts.Env,
 		Apps:                            apps,
@@ -172,7 +181,7 @@ func Connect(ctx context.Context, opts Opts, invokers map[string]FunctionInvoker
 			opts:       opts,
 			instanceID: instanceID,
 			logger:     l,
-			httpClient: &http.Client{},
+			httpClient: httpClient,
 		},
 	}, logger)
 }

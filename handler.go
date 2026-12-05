@@ -1289,6 +1289,13 @@ func invoke(
 		fCtx = step.SetTargetStepID(fCtx, *stepID)
 	}
 
+	// checkpoints use the client's HTTP client, as events, syncs, and state
+	// loads do.
+	var httpClient *http.Client
+	if c, ok := client.(*apiClient); ok {
+		httpClient = c.HTTPClient
+	}
+
 	// This must be a pointer so that it can be mutated from within function tools.
 	mgr := sdkrequest.NewManager(sdkrequest.Opts{
 		Fn:                 sf,
@@ -1299,6 +1306,7 @@ func invoke(
 		SigningKeyFallback: signingKeyFallback,
 		Mode:               sdkrequest.StepModeYield,
 		APIBaseURL:         apiBaseURL,
+		HTTPClient:         httpClient,
 	})
 	defer mgr.CloseCheckpointer()
 	fCtx = sdkrequest.SetManager(fCtx, mgr)

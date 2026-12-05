@@ -53,8 +53,10 @@ type ClientOpts struct {
 	// forcing a new request for each step.
 	Checkpoint *checkpoint.Config
 
-	// HTTPClient is the HTTP client used to send events, sync the app, and
-	// load function state from the API.  This defaults to http.DefaultClient.
+	// HTTPClient is the HTTP client used to send events, sync the app, load
+	// function state from the API, and checkpoint steps.  This defaults to
+	// http.DefaultClient.  Checkpoint requests time out after 30 seconds
+	// unless this client sets its own Timeout.
 	HTTPClient *http.Client
 	// EventKey is your Inngest event key for sending events.  This defaults to the
 	// `INNGEST_EVENT_KEY` environment variable if nil.

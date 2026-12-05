@@ -106,6 +106,8 @@ func Connect(ctx context.Context, opts ConnectOpts) (connect.WorkerConnection, e
 		}
 	}
 
+	// the worker loads function state from the API with the first app's
+	// signing key, API URL, and HTTP client.
 	return connect.Connect(ctx, connect.Opts{
 		Apps:                            apps,
 		Env:                             defaultClient.Env,
@@ -116,6 +118,7 @@ func Connect(ctx context.Context, opts ConnectOpts) (connect.WorkerConnection, e
 		MessageReadLimit:                opts.MessageReadLimit,
 		MissedGatewayHeartbeatTolerance: opts.MissedGatewayHeartbeatTolerance,
 		APIBaseURL:                      defaultClient.h.GetAPIBaseURL(),
+		HTTPClient:                      defaultClient.HTTPClient,
 		IsDev:                           defaultClient.h.isDev(),
 		InstanceID:                      opts.InstanceID,
 		Platform:                        Ptr(platform()),
