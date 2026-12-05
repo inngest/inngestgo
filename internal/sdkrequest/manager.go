@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -114,6 +115,10 @@ type Opts struct {
 	// Defaults to os.Getenv("INNGEST_DEV") if set as a URL (for development), and
 	// "https://api.inngest.com" in production.
 	APIBaseURL string
+
+	// HTTPClient sends checkpoint requests.  when it is nil or sets no
+	// timeout, requests time out after 30 seconds.
+	HTTPClient *http.Client
 }
 
 // NewManager returns an InvocationManager to manage the incoming executor request.  This
@@ -171,6 +176,7 @@ func NewManager(opts Opts) InvocationManager {
 			Config:             checkpointConfig,
 			APIBaseURL:         opts.APIBaseURL,
 			InstanceID:         opts.Request.CallCtx.InstanceID,
+			HTTPClient:         opts.HTTPClient,
 		}),
 	}
 }

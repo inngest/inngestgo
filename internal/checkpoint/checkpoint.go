@@ -2,6 +2,7 @@ package checkpoint
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,12 +37,16 @@ type Opts struct {
 	// InstanceID is the connect worker's instance ID.  when it is empty,
 	// checkpoint requests send the INNGEST_CONNECT_INSTANCE_ID env var.
 	InstanceID string
+	// HTTPClient sends checkpoint requests.  when it is nil or sets no
+	// timeout, requests time out after 30 seconds.
+	HTTPClient *http.Client
 }
 
 // New returns a new checkpointer for a specific run.
 func New(o Opts) Checkpointer {
 	client := NewClient(o.APIBaseURL, o.SigningKey, o.SigningKeyFallback)
 	client.environment = o.Environment
+	client.httpClient = httpClientWithTimeout(o.HTTPClient)
 	if o.InstanceID != "" {
 		client.instanceID = o.InstanceID
 	}

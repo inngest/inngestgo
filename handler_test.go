@@ -757,6 +757,61 @@ func TestInvokeCheckpointFailureReturnsPendingStep(t *testing.T) {
 	require.JSONEq(t, `"saved result"`, string(ops[0].Data))
 }
 
+// TestCheckpointUsesClientHTTPClient checks that checkpoint requests go
+// through ClientOpts.HTTPClient, so that its transport and timeout apply.  the
+// API answers after the client's timeout, so the checkpoint fails and the
+// step goes back to the executor.
+func TestCheckpointUsesClientHTTPClient(t *testing.T) {
+	r := require.New(t)
+
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		select {
+		case <-release:
+		case <-time.After(2 * time.Second):
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	defer close(release)
+
+	recorder := &pathRecorder{}
+	c, err := NewClient(ClientOpts{
+		AppID:      "checkpoint-http-client",
+		APIBaseURL: &server.URL,
+		HTTPClient: &http.Client{Transport: recorder, Timeout: 100 * time.Millisecond},
+		Dev:        toPtr(false),
+	})
+	r.NoError(err)
+
+	fn, err := CreateFunction(
+		c,
+		FunctionOpts{ID: "checkpoint"},
+		EventTrigger("checkpoint/event", nil),
+		func(ctx context.Context, input Input[any]) (any, error) {
+			return step.Run(ctx, "step", func(ctx context.Context) (string, error) {
+				return "ok", nil
+			})
+		},
+	)
+	r.NoError(err)
+
+	start := time.Now()
+	result, ops, err := c.(*apiClient).h.InvokeFunction(
+		context.Background(), fn.FullyQualifiedID(), nil,
+		*createRequest(t, Event{Name: "checkpoint/event"}),
+	)
+	elapsed := time.Since(start)
+	r.NoError(err)
+
+	r.Equal([]string{"/v1/checkpoint/run-id/async"}, recorder.seen(), "checkpoints must use ClientOpts.HTTPClient")
+	r.Less(elapsed, time.Second, "the client's timeout must bound the checkpoint")
+	r.Nil(result)
+	r.Len(ops, 1)
+	r.Equal(enums.OpcodeStepRun, ops[0].Op)
+	r.JSONEq(`"ok"`, string(ops[0].Data))
+}
+
 func TestServe(t *testing.T) {
 	setEnvVars(t)
 	r := require.New(t)
