@@ -962,19 +962,34 @@ func (h *handler) invoke(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	if h.UseStreaming {
+		var headers map[string]string
+		if noRetry || retryAt != nil {
+			headers = map[string]string{}
+			if noRetry {
+				headers[HeaderKeyNoRetry] = "true"
+			}
+			if retryAt != nil {
+				headers[HeaderKeyRetryAfter] = retryAt.Format(time.RFC3339)
+			}
+		}
+
 		if invokeErr != nil {
-			// TODO: Add retry-at.
+			l.Error("error calling function", "error", invokeErr)
 			return json.NewEncoder(w).Encode(StreamResponse{
 				StatusCode: 500,
 				Body:       fmt.Sprintf("error calling function: %s", invokeErr.Error()),
 				NoRetry:    noRetry,
 				RetryAt:    retryAt,
+				Headers:    headers,
 			})
 		}
 		if len(ops) > 0 {
 			return json.NewEncoder(w).Encode(StreamResponse{
 				StatusCode: 206,
 				Body:       ops,
+				NoRetry:    noRetry,
+				RetryAt:    retryAt,
+				Headers:    headers,
 			})
 		}
 		return json.NewEncoder(w).Encode(StreamResponse{

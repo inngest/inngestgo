@@ -1003,6 +1003,210 @@ func TestSteps(t *testing.T) {
 	})
 }
 
+func TestStreamingRetryMetadata(t *testing.T) {
+	type streamEnvelope struct {
+		StatusCode int               `json:"status"`
+		Body       json.RawMessage   `json:"body"`
+		RetryAt    *time.Time        `json:"retryAt"`
+		NoRetry    bool              `json:"noRetry"`
+		Headers    map[string]string `json:"headers"`
+	}
+
+	retryAt := time.Date(2026, 12, 8, 20, 30, 0, 0, time.UTC)
+
+	invokeHandler := func(
+		t *testing.T,
+		useStreaming bool,
+		fnOpts FunctionOpts,
+		fnHandler func(ctx context.Context, input Input[map[string]any]) (any, error),
+		mutateReq func(req *sdkrequest.Request),
+	) *httptest.ResponseRecorder {
+		t.Helper()
+		r := require.New(t)
+
+		c, err := NewClient(ClientOpts{
+			AppID:        "streaming-retry",
+			Dev:          Ptr(true),
+			UseStreaming: useStreaming,
+		})
+		r.NoError(err)
+
+		fn, err := CreateFunction(
+			c,
+			fnOpts,
+			EventTrigger("test/streaming.retry", nil),
+			fnHandler,
+		)
+		r.NoError(err)
+
+		sdkReq := createRequest(t, Event{Name: "test/streaming.retry"})
+		if mutateReq != nil {
+			mutateReq(sdkReq)
+		}
+		body, err := json.Marshal(sdkReq)
+		r.NoError(err)
+
+		req := httptest.NewRequest(
+			http.MethodPost,
+			"/?fnId="+url.QueryEscape(fn.FullyQualifiedID()),
+			bytes.NewReader(body),
+		)
+		rr := httptest.NewRecorder()
+		c.Serve().ServeHTTP(rr, req)
+		return rr
+	}
+
+	t.Run("step RetryAtError with UseStreaming", func(t *testing.T) {
+		r := require.New(t)
+		rr := invokeHandler(t, true, FunctionOpts{ID: "step-retry-at"}, func(ctx context.Context, input Input[map[string]any]) (any, error) {
+			return step.Run(ctx, "failing-step", func(ctx context.Context) (string, error) {
+				return "", RetryAtError(fmt.Errorf("rate limited"), retryAt)
+			})
+		}, nil)
+
+		r.Equal(http.StatusCreated, rr.Code)
+		var env streamEnvelope
+		r.NoError(json.Unmarshal(rr.Body.Bytes(), &env))
+		r.Equal(http.StatusPartialContent, env.StatusCode)
+		r.False(env.NoRetry)
+		r.NotNil(env.RetryAt)
+		r.True(retryAt.Equal(*env.RetryAt))
+		r.Equal(map[string]string{
+			HeaderKeyRetryAfter: retryAt.Format(time.RFC3339),
+		}, env.Headers)
+
+		var ops []sdkrequest.GeneratorOpcode
+		r.NoError(json.Unmarshal(env.Body, &ops))
+		r.Len(ops, 1)
+		r.Equal(enums.OpcodeStepError, ops[0].Op)
+	})
+
+	t.Run("step RetryAtError without UseStreaming", func(t *testing.T) {
+		r := require.New(t)
+		rr := invokeHandler(t, false, FunctionOpts{ID: "step-retry-at-plain"}, func(ctx context.Context, input Input[map[string]any]) (any, error) {
+			return step.Run(ctx, "failing-step", func(ctx context.Context) (string, error) {
+				return "", RetryAtError(fmt.Errorf("rate limited"), retryAt)
+			})
+		}, nil)
+
+		r.Equal(http.StatusPartialContent, rr.Code)
+		r.Equal(retryAt.Format(time.RFC3339), rr.Header().Get(HeaderKeyRetryAfter))
+		r.Empty(rr.Header().Get(HeaderKeyNoRetry))
+
+		var ops []sdkrequest.GeneratorOpcode
+		r.NoError(json.Unmarshal(rr.Body.Bytes(), &ops))
+		r.Len(ops, 1)
+		r.Equal(enums.OpcodeStepError, ops[0].Op)
+	})
+
+	t.Run("step NoRetryError with UseStreaming", func(t *testing.T) {
+		r := require.New(t)
+		rr := invokeHandler(t, true, FunctionOpts{ID: "step-no-retry"}, func(ctx context.Context, input Input[map[string]any]) (any, error) {
+			return step.Run(ctx, "no-retry-step", func(ctx context.Context) (string, error) {
+				return "", NoRetryError(fmt.Errorf("fatal"))
+			})
+		}, nil)
+
+		r.Equal(http.StatusCreated, rr.Code)
+		var env streamEnvelope
+		r.NoError(json.Unmarshal(rr.Body.Bytes(), &env))
+		r.Equal(http.StatusPartialContent, env.StatusCode)
+		r.True(env.NoRetry)
+		r.Nil(env.RetryAt)
+		r.Equal(map[string]string{
+			HeaderKeyNoRetry: "true",
+		}, env.Headers)
+
+		var ops []sdkrequest.GeneratorOpcode
+		r.NoError(json.Unmarshal(env.Body, &ops))
+		r.Len(ops, 1)
+		r.Equal(enums.OpcodeStepFailed, ops[0].Op)
+	})
+
+	t.Run("step max attempts reached with UseStreaming", func(t *testing.T) {
+		r := require.New(t)
+		rr := invokeHandler(t, true, FunctionOpts{ID: "step-max-attempts"}, func(ctx context.Context, input Input[map[string]any]) (any, error) {
+			return step.Run(ctx, "final-attempt", func(ctx context.Context) (string, error) {
+				return "", fmt.Errorf("boom")
+			})
+		}, func(req *sdkrequest.Request) {
+			req.CallCtx.MaxAttempts = Ptr(1)
+		})
+
+		r.Equal(http.StatusCreated, rr.Code)
+		var env streamEnvelope
+		r.NoError(json.Unmarshal(rr.Body.Bytes(), &env))
+		r.Equal(http.StatusPartialContent, env.StatusCode)
+		r.True(env.NoRetry)
+		r.Nil(env.RetryAt)
+		r.Equal(map[string]string{
+			HeaderKeyNoRetry: "true",
+		}, env.Headers)
+
+		var ops []sdkrequest.GeneratorOpcode
+		r.NoError(json.Unmarshal(env.Body, &ops))
+		r.Len(ops, 1)
+		r.Equal(enums.OpcodeStepFailed, ops[0].Op)
+	})
+
+	t.Run("function RetryAtError with UseStreaming", func(t *testing.T) {
+		r := require.New(t)
+		rr := invokeHandler(t, true, FunctionOpts{ID: "fn-retry-at"}, func(ctx context.Context, input Input[map[string]any]) (any, error) {
+			return nil, RetryAtError(fmt.Errorf("try later"), retryAt)
+		}, nil)
+
+		r.Equal(http.StatusCreated, rr.Code)
+		var env streamEnvelope
+		r.NoError(json.Unmarshal(rr.Body.Bytes(), &env))
+		r.Equal(http.StatusInternalServerError, env.StatusCode)
+		r.False(env.NoRetry)
+		r.NotNil(env.RetryAt)
+		r.True(retryAt.Equal(*env.RetryAt))
+		r.Equal(map[string]string{
+			HeaderKeyRetryAfter: retryAt.Format(time.RFC3339),
+		}, env.Headers)
+	})
+
+	t.Run("function NoRetryError with UseStreaming", func(t *testing.T) {
+		r := require.New(t)
+		rr := invokeHandler(t, true, FunctionOpts{ID: "fn-no-retry"}, func(ctx context.Context, input Input[map[string]any]) (any, error) {
+			return nil, NoRetryError(fmt.Errorf("permanent"))
+		}, nil)
+
+		r.Equal(http.StatusCreated, rr.Code)
+		var env streamEnvelope
+		r.NoError(json.Unmarshal(rr.Body.Bytes(), &env))
+		r.Equal(http.StatusInternalServerError, env.StatusCode)
+		r.True(env.NoRetry)
+		r.Nil(env.RetryAt)
+		r.Equal(map[string]string{
+			HeaderKeyNoRetry: "true",
+		}, env.Headers)
+	})
+
+	t.Run("successful step opcode with UseStreaming omits retry metadata", func(t *testing.T) {
+		r := require.New(t)
+		rr := invokeHandler(t, true, FunctionOpts{ID: "step-ok", Checkpoint: &checkpoint.Config{Disable: true}}, func(ctx context.Context, input Input[map[string]any]) (any, error) {
+			return step.Run(ctx, "ok-step", func(ctx context.Context) (string, error) {
+				return "done", nil
+			})
+		}, nil)
+
+		r.Equal(http.StatusCreated, rr.Code)
+		var env streamEnvelope
+		r.NoError(json.Unmarshal(rr.Body.Bytes(), &env))
+		r.Equal(http.StatusPartialContent, env.StatusCode)
+		r.False(env.NoRetry)
+		r.Nil(env.RetryAt)
+		r.Nil(env.Headers)
+
+		var ops []sdkrequest.GeneratorOpcode
+		r.NoError(json.Unmarshal(env.Body, &ops))
+		r.Len(ops, 1)
+		r.Equal(enums.OpcodeStepRun, ops[0].Op)
+	})
+}
+
 func TestInspection(t *testing.T) {
 	setEnvVars(t)
 
