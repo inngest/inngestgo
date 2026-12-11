@@ -82,6 +82,9 @@ type FunctionOpts struct {
 	BatchEvents *EventBatchConfig
 	// Singleton ensures only one active function run per key.
 	Singleton *Singleton
+	// Object marks the function as an object, fsm, or agent.  set by CreateObject
+	// and CreateFSM.  CreateFunction rejects it.
+	Object *Object
 }
 
 func (f FunctionOpts) Validate() error {
@@ -371,4 +374,25 @@ type Singleton struct {
 	// Mode determines how to handle a new run when another singleton instance is already active.
 	// Use `skip` to skip the new run, or `cancel` to stop the current instance and run the new one.
 	Mode enums.SingletonMode `json:"mode"`
+}
+
+const (
+	// ObjectKindObject is an object.  an instance can subscribe to events.
+	ObjectKindObject = "object"
+	// ObjectKindFSM is an fsm.  an instance cannot subscribe to events.
+	ObjectKindFSM = "fsm"
+)
+
+// Object is the sync config for an object, fsm, or agent.  Key is a CEL
+// expression over the event that names the instance.  Tick and IdleTTL
+// are sent as str2duration strings such as "30s" and dropped when zero.
+type Object struct {
+	Kind    string        `json:"kind"`
+	Key     string        `json:"key"`
+	Tick    time.Duration `json:"tick,omitempty"`
+	IdleTTL time.Duration `json:"idle_ttl,omitempty"`
+}
+
+func (o Object) MarshalJSON() ([]byte, error) {
+	return encodeJSONWithDuration(o, "tick", "idle_ttl")
 }

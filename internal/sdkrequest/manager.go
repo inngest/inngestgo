@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -91,6 +92,15 @@ type InvocationManager interface {
 	// CloseCheckpointer cancels any pending background checkpoint timers.
 	// It should be called when the function invocation completes.
 	CloseCheckpointer()
+	// IsObject reports whether the function is an object or an fsm.
+	IsObject() bool
+	// ObjectKind returns the object kind from the function config.  it is empty
+	// when the function is not an object.
+	ObjectKind() string
+	// Object returns the collector for the wake, end, subscribe, and
+	// unsubscribe calls made during the run.  the handler sends its result
+	// as the ObjectReturn opcode.
+	Object() *ObjectCollector
 }
 
 type Opts struct {
@@ -114,6 +124,9 @@ type Opts struct {
 	// Defaults to os.Getenv("INNGEST_DEV") if set as a URL (for development), and
 	// "https://api.inngest.com" in production.
 	APIBaseURL string
+	// HTTPClient sends the API requests that object inbox reads make.  nil
+	// uses http.DefaultClient.
+	HTTPClient *http.Client
 }
 
 // NewManager returns an InvocationManager to manage the incoming executor request.  This
@@ -161,6 +174,7 @@ func NewManager(opts Opts) InvocationManager {
 		mw:                 opts.Middleware,
 		mode:               opts.Mode,
 		t:                  time.Now(),
+		object:             newObjectCollector(opts.HTTPClient),
 		checkpointer: checkpoint.New(checkpoint.Opts{
 			RunID:              opts.Request.CallCtx.RunID,
 			FnID:               opts.Request.CallCtx.FunctionID,
@@ -226,6 +240,9 @@ type requestCtxManager struct {
 
 	// t returns the time since the epoch since the request started.
 	t time.Time
+
+	// object collects the object calls made during the run.
+	object *ObjectCollector
 }
 
 func (r *requestCtxManager) SigningKey() string {
@@ -426,6 +443,21 @@ func (r *requestCtxManager) SetFn(f fn.ServableFunction) {
 
 func (r *requestCtxManager) CloseCheckpointer() {
 	r.checkpointer.Close()
+}
+
+func (r *requestCtxManager) IsObject() bool {
+	return r.ObjectKind() != ""
+}
+
+func (r *requestCtxManager) ObjectKind() string {
+	if r.fn == nil || r.fn.Config().Object == nil {
+		return ""
+	}
+	return r.fn.Config().Object.Kind
+}
+
+func (r *requestCtxManager) Object() *ObjectCollector {
+	return r.object
 }
 
 func (r *requestCtxManager) NewOp(op enums.Opcode, id string) UnhashedOp {

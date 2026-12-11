@@ -49,6 +49,7 @@ var (
 		InBandSync: types.InBandSyncV1,
 		TrustProbe: types.TrustProbeV1,
 		Connect:    types.ConnectV1,
+		Object:     types.ObjectV1,
 	}
 )
 
@@ -1289,6 +1290,11 @@ func invoke(
 		fCtx = step.SetTargetStepID(fCtx, *stepID)
 	}
 
+	var httpClient *http.Client
+	if cImpl, ok := client.(*apiClient); ok {
+		httpClient = cImpl.HTTPClient
+	}
+
 	// This must be a pointer so that it can be mutated from within function tools.
 	mgr := sdkrequest.NewManager(sdkrequest.Opts{
 		Fn:                 sf,
@@ -1299,6 +1305,7 @@ func invoke(
 		SigningKeyFallback: signingKeyFallback,
 		Mode:               sdkrequest.StepModeYield,
 		APIBaseURL:         apiBaseURL,
+		HTTPClient:         httpClient,
 	})
 	defer mgr.CloseCheckpointer()
 	fCtx = sdkrequest.SetManager(fCtx, mgr)
@@ -1331,14 +1338,34 @@ func invoke(
 	}
 	inputVal.FieldByName("InputCtx").Set(reflect.ValueOf(callCtx))
 
+	isObject := sf.Config().Object != nil
+	// stateVal is the *STATE an object handler gets as its third argument.
+	// it is the zero Value for a normal function.
+	var stateVal reflect.Value
+	if isObject {
+		var err error
+		stateVal, err = objectState(sf, fVal.Type().In(2).Elem(), inputVal, input)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
 	var (
 		res      []reflect.Value
 		panicErr error
+
+		// hijacked is set whenever the panic value is ControlHijack,
+		// whatever raised it.  a hijack that appended no op and set no
+		// error still ends an object run without an ObjectReturn.
+		hijacked bool
 
 		// fnResponse is the actual response from the fn
 		fnResponse any
 		// fnError is the actual error from the fn.
 		fnError error
+
+		objectOp  sdkrequest.GeneratorOpcode
+		objectErr error
 	)
 	func() {
 		defer func() {
@@ -1350,6 +1377,7 @@ func invoke(
 				//
 				// XXX: I'm not very happy with using this;  it is dirty
 				if _, ok := r.(sdkrequest.ControlHijack); ok {
+					hijacked = true
 					// Step attempt ended (completed or errored).
 					//
 					// Note that if this is a step.Run, middleware has already been invoked
@@ -1413,19 +1441,31 @@ func invoke(
 		}
 
 		// Call the defined function with the input data.
-		res = fVal.Call([]reflect.Value{
+		args := []reflect.Value{
 			reflect.ValueOf(fCtx),
 			inputVal,
-		})
-
-		// Set the function response.
-		if len(res) >= 1 {
-			fnResponse = res[0].Interface()
 		}
+		if isObject {
+			args = append(args, stateVal)
+		}
+		res = fVal.Call(args)
 
-		// Function ended.  Get the types for the middleare call.
-		if len(res) >= 2 && !res[1].IsNil() {
-			fnError = res[1].Interface().(error)
+		if isObject {
+			// an object handler returns one value, the error.  the state is
+			// read through stateVal after the call.
+			if len(res) >= 1 && !res[0].IsNil() {
+				fnError = res[0].Interface().(error)
+			}
+		} else {
+			// Set the function response.
+			if len(res) >= 1 {
+				fnResponse = res[0].Interface()
+			}
+
+			// Function ended.  Get the types for the middleare call.
+			if len(res) >= 2 && !res[1].IsNil() {
+				fnError = res[1].Interface().(error)
+			}
 		}
 
 		mw.AfterExecution(ctx, mgr.CallContext(), fnResponse, fnError)
@@ -1441,6 +1481,10 @@ func invoke(
 			fnResponse = out.Result
 			fnError = out.Error
 		}
+
+		if isObject && fnError == nil && mgr.Err() == nil {
+			objectOp, objectErr = objectReturnOp(mgr, stateVal)
+		}
 	}()
 
 	// Override errors here.
@@ -1451,7 +1495,77 @@ func invoke(
 		fnError = mgr.Err()
 	}
 
-	return fnResponse, mgr.Ops(), fnError
+	if objectErr != nil {
+		return nil, nil, objectErr
+	}
+	ops := mgr.Ops()
+	if objectOp.Op == enums.OpcodeObjectReturn {
+		// the executor saves pending step results before it commits object state.
+		return nil, append(ops, objectOp), nil
+	}
+	if isObject && hijacked && len(ops) == 0 && fnError == nil {
+		// a hijack with no op and no error has no state to commit and no
+		// step for the executor to run.  the executor retries the run.
+		return nil, nil, fmt.Errorf("object run ended without an ObjectReturn")
+	}
+
+	return fnResponse, ops, fnError
+}
+
+// objectState allocates a STATE from the request's object block and fills the
+// Object field of the ObjectInput.  it returns the *STATE the handler gets as
+// its third argument.  a null or absent state gets the function's initial
+// state.
+func objectState(sf ServableFunction, stateType reflect.Type, inputVal reflect.Value, input *sdkrequest.Request) (reflect.Value, error) {
+	if input.Object == nil {
+		return reflect.Value{}, sdkerrors.NoRetryError(fmt.Errorf("object function %s was invoked without an object block", sf.ID()))
+	}
+
+	state := input.Object.State
+	if len(state) == 0 || string(state) == "null" {
+		stateful, ok := sf.(fn.StatefulFunction)
+		if !ok {
+			return reflect.Value{}, sdkerrors.NoRetryError(fmt.Errorf("object function %s has no initial state", sf.ID()))
+		}
+		state = stateful.InitialState()
+	}
+
+	stateVal := reflect.New(stateType)
+	if err := json.Unmarshal(state, stateVal.Interface()); err != nil {
+		return reflect.Value{}, sdkerrors.NoRetryError(fmt.Errorf("error unmarshalling object state for function %s: %w", sf.ID(), err))
+	}
+
+	inputVal.FieldByName("Object").Set(reflect.ValueOf(fn.ObjectCtx{
+		Kind:    fn.ObjectInputKind(input.Object.Input.Kind),
+		ID:      input.Object.Input.ID,
+		Key:     input.Object.Key,
+		Version: input.Object.Version,
+	}))
+	return stateVal, nil
+}
+
+// objectReturnOp marshals the handler's state pointer and wraps the
+// collector's result as the ObjectReturn opcode.
+func objectReturnOp(mgr sdkrequest.InvocationManager, stateVal reflect.Value) (sdkrequest.GeneratorOpcode, error) {
+	// marshal the pointer so a pointer receiver MarshalJSON on STATE is
+	// used.
+	state, err := json.Marshal(stateVal.Interface())
+	if err != nil {
+		return sdkrequest.GeneratorOpcode{}, sdkerrors.NoRetryError(fmt.Errorf("error marshalling object state: %w", err))
+	}
+	data, err := json.Marshal(mgr.Object().Result(state, mgr.Request().Object.Version))
+	if err != nil {
+		return sdkrequest.GeneratorOpcode{}, sdkerrors.NoRetryError(fmt.Errorf("error marshalling object return: %w", err))
+	}
+	// wait for any active checkpoint so the executor gets pending steps
+	// when the checkpoint fails.
+	mgr.CloseCheckpointer()
+	return sdkrequest.GeneratorOpcode{
+		Op:   enums.OpcodeObjectReturn,
+		ID:   mgr.NewOp(enums.OpcodeObjectReturn, "object").MustHash(),
+		Name: "object",
+		Data: data,
+	}, nil
 }
 
 // updateInput applies the middleware input to the function input.

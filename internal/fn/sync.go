@@ -29,6 +29,7 @@ func GetFnSyncConfig(fn ServableFunction) *SyncConfig {
 		Cancel:      config.Cancel,
 		Retries:     config.Retries,
 		Singleton:   config.Singleton,
+		Object:      config.Object,
 	}
 }
 
@@ -88,6 +89,10 @@ type SyncConfig struct {
 	// be ignored or cause the current instance to be canceled and replaced, depending on
 	// the specified mode.
 	Singleton *Singleton
+
+	// Object is set for objects, fsms, and agents.  the server rejects it when
+	// the sync did not send capabilities.object.
+	Object *Object `json:"object,omitempty"`
 
 	Steps map[string]SDKStep `json:"steps"`
 }
