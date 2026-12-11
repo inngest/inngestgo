@@ -757,6 +757,78 @@ func TestInvokeCheckpointFailureReturnsPendingStep(t *testing.T) {
 	require.JSONEq(t, `"saved result"`, string(ops[0].Data))
 }
 
+type checkpointObjectState struct {
+	marshal func() ([]byte, error)
+}
+
+func (s *checkpointObjectState) MarshalJSON() ([]byte, error) {
+	if s.marshal != nil {
+		return s.marshal()
+	}
+	return []byte(`{}`), nil
+}
+
+func TestInvokeObjectCheckpointFailureDuringMarshalReturnsPendingStep(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	checkpointStarted := make(chan struct{})
+	finishCheckpoint := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(checkpointStarted)
+		select {
+		case <-finishCheckpoint:
+		case <-ctx.Done():
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+
+	c, err := NewClient(ClientOpts{AppID: "object-checkpoint-failure", APIBaseURL: &server.URL})
+	require.NoError(t, err)
+	f, err := CreateObject(
+		c,
+		ObjectOpts[checkpointObjectState]{
+			FunctionOpts: FunctionOpts{
+				ID:         "object-checkpoint-failure",
+				Checkpoint: &checkpoint.Config{BatchSteps: 2, BatchInterval: time.Millisecond},
+			},
+			Key: "event.data.key",
+		},
+		EventTrigger("test/checkpoint.failure", nil),
+		func(ctx context.Context, _ ObjectInput[map[string]any], state *checkpointObjectState) error {
+			_, err := step.Run(ctx, "first", func(context.Context) (string, error) {
+				return "saved result", nil
+			})
+			if err != nil {
+				return err
+			}
+			mgr, _ := sdkrequest.Manager(ctx)
+			state.marshal = func() ([]byte, error) {
+				select {
+				case <-checkpointStarted:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				close(finishCheckpoint)
+				// wait for the checkpoint callback so the failure occurs before marshaling ends.
+				mgr.CloseCheckpointer()
+				return []byte(`{}`), nil
+			}
+			return nil
+		},
+	)
+	require.NoError(t, err)
+
+	request := createRequest(t, Event{Name: "test/checkpoint.failure"})
+	request.Object = &sdkrequest.ObjectRequest{Key: "test", Input: sdkrequest.ObjectInput{Kind: "event"}}
+	result, ops, err := invoke(ctx, c, server.URL, middleware.New(), f, testKey, testKeyFallback, request, nil)
+	require.NoError(t, err)
+	require.Nil(t, result)
+	require.Len(t, ops, 1)
+	require.Equal(t, enums.OpcodeStepRun, ops[0].Op)
+	require.JSONEq(t, `"saved result"`, string(ops[0].Data))
+}
+
 func TestServe(t *testing.T) {
 	setEnvVars(t)
 	r := require.New(t)
