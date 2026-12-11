@@ -1,4 +1,4 @@
-package loop_test
+package object_test
 
 import (
 	"context"
@@ -11,37 +11,37 @@ import (
 	"github.com/inngest/inngestgo/internal/fn"
 	"github.com/inngest/inngestgo/internal/opcode"
 	"github.com/inngest/inngestgo/internal/sdkrequest"
-	"github.com/inngest/inngestgo/loop"
+	"github.com/inngest/inngestgo/object"
 	"github.com/stretchr/testify/require"
 )
 
-type stubLoopFn struct {
+type stubObjectFn struct {
 	kind string
 }
 
-func (s stubLoopFn) FullyQualifiedID() string { return "app-fn" }
-func (s stubLoopFn) ID() string               { return "fn" }
-func (s stubLoopFn) Name() string             { return "fn" }
-func (s stubLoopFn) Trigger() fn.Triggerable  { return nil }
-func (s stubLoopFn) ZeroEvent() any           { return nil }
-func (s stubLoopFn) Func() any                { return nil }
-func (s stubLoopFn) Config() fn.FunctionOpts {
+func (s stubObjectFn) FullyQualifiedID() string { return "app-fn" }
+func (s stubObjectFn) ID() string               { return "fn" }
+func (s stubObjectFn) Name() string             { return "fn" }
+func (s stubObjectFn) Trigger() fn.Triggerable  { return nil }
+func (s stubObjectFn) ZeroEvent() any           { return nil }
+func (s stubObjectFn) Func() any                { return nil }
+func (s stubObjectFn) Config() fn.FunctionOpts {
 	if s.kind == "" {
 		return fn.FunctionOpts{ID: "fn"}
 	}
 	return fn.FunctionOpts{
 		ID: "fn",
-		Loop: &fn.Loop{
+		Object: &fn.Object{
 			Kind: s.kind,
 			Key:  "event.data.id",
 		},
 	}
 }
 
-func loopCtx(t *testing.T, opts sdkrequest.Opts) (context.Context, sdkrequest.InvocationManager) {
+func objectCtx(t *testing.T, opts sdkrequest.Opts) (context.Context, sdkrequest.InvocationManager) {
 	t.Helper()
 	if opts.Fn == nil {
-		opts.Fn = stubLoopFn{kind: fn.LoopKindLoop}
+		opts.Fn = stubObjectFn{kind: fn.ObjectKindObject}
 	}
 	mgr := sdkrequest.NewManager(opts)
 	return sdkrequest.SetManager(context.Background(), mgr), mgr
@@ -65,7 +65,7 @@ func TestSubscribeAndInbox(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"data": []sdkrequest.LoopInboxEvent{
+			"data": []sdkrequest.ObjectInboxEvent{
 				{ID: "id-1", Event: json.RawMessage(`{"name":"app/order","data":{"order":1}}`)},
 				{ID: "id-2", Event: json.RawMessage(`{"name":"app/order","data":{"order":2}}`)},
 				{ID: "id-3", Event: json.RawMessage(`{"name":"app/order","data":{"order":3}}`)},
@@ -74,21 +74,21 @@ func TestSubscribeAndInbox(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	ctx, mgr := loopCtx(t, sdkrequest.Opts{
+	ctx, mgr := objectCtx(t, sdkrequest.Opts{
 		APIBaseURL: srv.URL,
 		HTTPClient: srv.Client(),
 		Request: &sdkrequest.Request{
 			CallCtx: sdkrequest.CallCtx{RunID: "run-1"},
-			Loop: &sdkrequest.LoopRequest{
+			Object: &sdkrequest.ObjectRequest{
 				Version: 2,
-				Inboxes: map[string]sdkrequest.LoopInbox{
+				Inboxes: map[string]sdkrequest.ObjectInbox{
 					"orders": {Count: 3},
 				},
 			},
 		},
 	})
 
-	inbox, err := loop.Subscribe[orderData](ctx, "orders", loop.SubscribeOpts{
+	inbox, err := object.Subscribe[orderData](ctx, "orders", object.SubscribeOpts{
 		Event: "app/order",
 		If:    "async.data.order > 0",
 		TTL:   5 * time.Minute,
@@ -110,8 +110,8 @@ func TestSubscribeAndInbox(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, empty)
 
-	ret := mgr.Loop().Result(json.RawMessage(`{}`), 2)
-	require.Equal(t, []opcode.LoopSubscribe{
+	ret := mgr.Object().Result(json.RawMessage(`{}`), 2)
+	require.Equal(t, []opcode.ObjectSubscribe{
 		{
 			ID:    "orders",
 			Event: "app/order",
@@ -125,7 +125,7 @@ func TestSubscribeAndInbox(t *testing.T) {
 
 	// Inbox.End records an unsubscribe and removes the subscribe from this return.
 	require.NoError(t, inbox.End(ctx))
-	ret = mgr.Loop().Result(json.RawMessage(`{}`), 2)
+	ret = mgr.Object().Result(json.RawMessage(`{}`), 2)
 	require.Empty(t, ret.Subscribe)
 	require.Equal(t, []string{"orders"}, ret.Unsubscribe)
 }
@@ -142,8 +142,8 @@ func TestInboxBatchInvalidLimit(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, mgr := loopCtx(t, sdkrequest.Opts{})
-			inbox, err := loop.Subscribe[any](ctx, "orders", loop.SubscribeOpts{Event: "app/order"})
+			ctx, mgr := objectCtx(t, sdkrequest.Opts{})
+			inbox, err := object.Subscribe[any](ctx, "orders", object.SubscribeOpts{Event: "app/order"})
 			require.NoError(t, err)
 
 			catchHijack(t, func() {
@@ -155,11 +155,11 @@ func TestInboxBatchInvalidLimit(t *testing.T) {
 }
 
 func TestSubscribeRejectedInFSM(t *testing.T) {
-	ctx, mgr := loopCtx(t, sdkrequest.Opts{
-		Fn: stubLoopFn{kind: fn.LoopKindFSM},
+	ctx, mgr := objectCtx(t, sdkrequest.Opts{
+		Fn: stubObjectFn{kind: fn.ObjectKindFSM},
 	})
 	catchHijack(t, func() {
-		_, _ = loop.Subscribe[any](ctx, "orders", loop.SubscribeOpts{Event: "app/order"})
+		_, _ = object.Subscribe[any](ctx, "orders", object.SubscribeOpts{Event: "app/order"})
 	})
 	require.ErrorContains(t, mgr.Err(), "fsm")
 }

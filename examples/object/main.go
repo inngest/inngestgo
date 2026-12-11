@@ -8,14 +8,14 @@ import (
 	"time"
 
 	"github.com/inngest/inngestgo"
-	"github.com/inngest/inngestgo/loop"
+	"github.com/inngest/inngestgo/object"
 	"github.com/inngest/inngestgo/pkg/checkpoint"
 	"github.com/inngest/inngestgo/step"
 )
 
 func main() {
 	c, err := inngestgo.NewClient(inngestgo.ClientOpts{
-		AppID: "loop-example",
+		AppID: "object-example",
 	})
 	if err != nil {
 		panic(err)
@@ -32,12 +32,12 @@ func main() {
 		Email string
 	}
 
-	f, err := inngestgo.CreateLoop(
+	f, err := inngestgo.CreateObject(
 		c,
-		inngestgo.LoopOpts[S]{
+		inngestgo.ObjectOpts[S]{
 			FunctionOpts: inngestgo.FunctionOpts{
 				Checkpoint: checkpoint.ConfigSafe,
-				ID:         "loop-test",
+				ID:         "object-test",
 			},
 			Tick: 10 * time.Second,
 			Key:  "event.data.name",
@@ -47,7 +47,7 @@ func main() {
 			},
 		},
 		inngestgo.EventTrigger("foo", nil),
-		func(ctx context.Context, input inngestgo.LoopInput[E], state *S) error {
+		func(ctx context.Context, input inngestgo.ObjectInput[E], state *S) error {
 			debug("state", state)
 
 			_, err := step.Run(ctx, "load-data", func(context.Context) (any, error) {
@@ -60,7 +60,7 @@ func main() {
 			}
 
 			// each "bar" event goes into the inbox and starts a run.
-			inbox, err := loop.Subscribe[E](ctx, "whatever", loop.SubscribeOpts{
+			inbox, err := object.Subscribe[E](ctx, "whatever", object.SubscribeOpts{
 				Event: "bar",
 			})
 			if err != nil {
