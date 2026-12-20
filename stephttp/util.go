@@ -327,8 +327,8 @@ func getClientIP(r *http.Request) string {
 	}
 
 	// Fall back to RemoteAddr (may include port)
-	if idx := strings.LastIndex(r.RemoteAddr, ":"); idx != -1 {
-		return r.RemoteAddr[:idx]
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
 	}
 	return r.RemoteAddr
 }

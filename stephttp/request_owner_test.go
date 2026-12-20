@@ -1398,3 +1398,65 @@ func TestMiddlewareResumesWithoutConfigure(t *testing.T) {
 	require.Equal(t, runID, rec.Header().Get(headerRunID))
 	require.Empty(t, api.called)
 }
+
+func TestGetClientIP(t *testing.T) {
+	tests := []struct {
+		name       string
+		remoteAddr string
+		xff        string
+		xRealIP    string
+		want       string
+	}{
+		{
+			name:       "ipv4 with port",
+			remoteAddr: "203.0.113.5:54321",
+			want:       "203.0.113.5",
+		},
+		{
+			name:       "ipv4 without port",
+			remoteAddr: "203.0.113.5",
+			want:       "203.0.113.5",
+		},
+		{
+			name:       "ipv6 with port",
+			remoteAddr: "[2001:db8::1]:54321",
+			want:       "2001:db8::1",
+		},
+		{
+			name:       "ipv6 loopback with port",
+			remoteAddr: "[::1]:8080",
+			want:       "::1",
+		},
+		{
+			name:       "ipv6 without port",
+			remoteAddr: "2001:db8::1",
+			want:       "2001:db8::1",
+		},
+		{
+			name:       "x-forwarded-for takes precedence",
+			remoteAddr: "[::1]:8080",
+			xff:        "198.51.100.10, 10.0.0.1",
+			want:       "198.51.100.10",
+		},
+		{
+			name:       "x-real-ip fallback",
+			remoteAddr: "[::1]:8080",
+			xRealIP:    "198.51.100.20",
+			want:       "198.51.100.20",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = tt.remoteAddr
+			if tt.xff != "" {
+				req.Header.Set("X-Forwarded-For", tt.xff)
+			}
+			if tt.xRealIP != "" {
+				req.Header.Set("X-Real-IP", tt.xRealIP)
+			}
+			require.Equal(t, tt.want, getClientIP(req))
+		})
+	}
+}
