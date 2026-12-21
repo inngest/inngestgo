@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/inngest/inngest/pkg/enums"
+	sdkerrors "github.com/inngest/inngestgo/errors"
 	"github.com/inngest/inngestgo/internal/sdkrequest"
 	"github.com/inngest/inngestgo/middleware"
 	openai "github.com/sashabaranov/go-openai"
@@ -100,6 +101,112 @@ func TestInferTypes(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, &expected, resp)
 	})
+
+	t.Run("unmarshals replayed responses into any", func(t *testing.T) {
+		ctx := newInferReplayContext(t, "any-output", inferTestResponse{Text: "hello", Count: 2})
+
+		resp, err := Infer[map[string]any, any](
+			ctx,
+			"any-output",
+			InferOpts[map[string]any]{
+				Opts: InferRequestOpts{
+					URL:     "https://example.com/infer",
+					AuthKey: "foo",
+					Format:  InferFormatOpenAIChat,
+				},
+				Body: map[string]any{"prompt": "hello"},
+			},
+		)
+
+		require.NoError(t, err)
+		require.Equal(t, map[string]any{"text": "hello", "count": float64(2)}, resp)
+	})
+
+	t.Run("preserves JSON decoding for string, []byte, json.RawMessage, and null", func(t *testing.T) {
+		opts := InferOpts[map[string]any]{
+			Opts: InferRequestOpts{
+				URL:     "https://example.com/infer",
+				AuthKey: "foo",
+				Format:  InferFormatOpenAIChat,
+			},
+			Body: map[string]any{"prompt": "hello"},
+		}
+
+		t.Run("string", func(t *testing.T) {
+			ctx := newInferRawReplayContext(t, "json-string", []byte(`{"data":"hello"}`))
+			resp, err := Infer[map[string]any, string](ctx, "json-string", opts)
+			require.NoError(t, err)
+			require.Equal(t, "hello", resp)
+		})
+
+		t.Run("bytes", func(t *testing.T) {
+			ctx := newInferRawReplayContext(t, "json-bytes", []byte(`{"data":"aGVsbG8="}`))
+			resp, err := Infer[map[string]any, []byte](ctx, "json-bytes", opts)
+			require.NoError(t, err)
+			require.Equal(t, []byte("hello"), resp)
+		})
+
+		t.Run("raw_message", func(t *testing.T) {
+			raw := []byte(`{"text":"hello","count":2}`)
+			ctx := newInferRawReplayContext(t, "json-raw", []byte(`{"data":{"text":"hello","count":2}}`))
+			resp, err := Infer[map[string]any, json.RawMessage](ctx, "json-raw", opts)
+			require.NoError(t, err)
+			require.Equal(t, json.RawMessage(raw), resp)
+		})
+
+		t.Run("null_string", func(t *testing.T) {
+			ctx := newInferRawReplayContext(t, "null-string", []byte(`{"data":null}`))
+			resp, err := Infer[map[string]any, string](ctx, "null-string", opts)
+			require.NoError(t, err)
+			require.Empty(t, resp)
+		})
+
+		t.Run("null_bytes", func(t *testing.T) {
+			ctx := newInferRawReplayContext(t, "null-bytes", []byte(`{"data":null}`))
+			resp, err := Infer[map[string]any, []byte](ctx, "null-bytes", opts)
+			require.NoError(t, err)
+			require.Nil(t, resp)
+		})
+
+		t.Run("null_struct_pointer", func(t *testing.T) {
+			ctx := newInferRawReplayContext(t, "null-pointer", []byte(`{"data":null}`))
+			resp, err := Infer[map[string]any, *inferTestResponse](ctx, "null-pointer", opts)
+			require.NoError(t, err)
+			require.Equal(t, &inferTestResponse{}, resp)
+		})
+	})
+
+	t.Run("unmarshals step error data on replay", func(t *testing.T) {
+		raw := []byte(`{"error":{"name":"InferenceError","message":"rate limited","data":{"text":"partial","count":1}}}`)
+		opts := InferOpts[map[string]any]{
+			Opts: InferRequestOpts{
+				URL:     "https://example.com/infer",
+				AuthKey: "foo",
+				Format:  InferFormatOpenAIChat,
+			},
+			Body: map[string]any{"prompt": "hello"},
+		}
+
+		t.Run("struct_value", func(t *testing.T) {
+			ctx := newInferRawReplayContext(t, "error-struct", raw)
+			resp, err := Infer[map[string]any, inferTestResponse](ctx, "error-struct", opts)
+
+			var stepErr sdkerrors.StepError
+			require.ErrorAs(t, err, &stepErr)
+			require.Equal(t, "InferenceError", stepErr.Name)
+			require.Equal(t, "rate limited", stepErr.Message)
+			require.Equal(t, inferTestResponse{Text: "partial", Count: 1}, resp)
+		})
+
+		t.Run("raw_message", func(t *testing.T) {
+			ctx := newInferRawReplayContext(t, "error-raw", raw)
+			resp, err := Infer[map[string]any, json.RawMessage](ctx, "error-raw", opts)
+
+			var stepErr sdkerrors.StepError
+			require.ErrorAs(t, err, &stepErr)
+			require.Equal(t, json.RawMessage(`{"text":"partial","count":1}`), resp)
+		})
+	})
 }
 
 func newInferReplayContext(t *testing.T, stepID string, data any) context.Context {
@@ -108,13 +215,19 @@ func newInferReplayContext(t *testing.T, stepID string, data any) context.Contex
 	wrapped, err := json.Marshal(map[string]any{"data": data})
 	require.NoError(t, err)
 
+	return newInferRawReplayContext(t, stepID, wrapped)
+}
+
+func newInferRawReplayContext(t *testing.T, stepID string, raw []byte) context.Context {
+	t.Helper()
+
 	op := sdkrequest.UnhashedOp{
 		Op: enums.OpcodeAIGateway,
 		ID: stepID,
 	}
 	req := &sdkrequest.Request{
 		Steps: map[string]json.RawMessage{
-			op.MustHash(): wrapped,
+			op.MustHash(): raw,
 		},
 	}
 

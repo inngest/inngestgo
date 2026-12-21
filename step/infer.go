@@ -47,7 +47,7 @@ func Infer[InputT any, OutputT any](
 				}
 
 				// See if we have any data for multiple returns in the error type.
-				_ = json.Unmarshal(err.Data, out)
+				_ = json.Unmarshal(err.Data, &out)
 				return out, err
 			}
 			// If there's an error, assume that val is already of type T without wrapping
@@ -58,35 +58,16 @@ func Infer[InputT any, OutputT any](
 			}
 		}
 
-		// If we're not unmarshalling, return the raw data.  This uses some type foo to make
-		// things work correctly.
-		v := reflect.New(reflect.TypeOf(out)).Interface()
-		switch v.(type) {
-		case json.RawMessage:
-			val, _ := reflect.ValueOf(unwrapped.Data).Elem().Interface().(OutputT)
-			return val, nil
-		case []byte:
-			val, _ := reflect.ValueOf([]byte(unwrapped.Data)).Elem().Interface().(OutputT)
-			return val, nil
-		case string:
-			val, _ := reflect.ValueOf(string(unwrapped.Data)).Elem().Interface().(OutputT)
-			return val, nil
-		}
-
-		// Check to see if we were passed a pointer or not. If not, we must make this a pointer.
-		if reflect.TypeOf(out).Kind() != reflect.Pointer {
-			v := reflect.New(reflect.TypeOf(out)).Interface()
-			err := json.Unmarshal(val, v)
-			return reflect.ValueOf(v).Elem().Interface().(OutputT), err
+		// Preserve pre-allocated pointee semantics for pointer OutputT (e.g. JSON null).
+		if t := reflect.TypeOf(out); t != nil && t.Kind() == reflect.Pointer {
+			v := reflect.New(t.Elem()).Interface()
+			err = json.Unmarshal(val, v)
+			out, _ = v.(OutputT)
+			return out, err
 		}
 
 		// NOTE: API responses may change, so return both the val and the error.
-		v = reflect.New(reflect.TypeOf(out).Elem()).Interface()
-
-		err := json.Unmarshal(val, v)
-		res := reflect.ValueOf(v).Interface()
-		out, _ = res.(OutputT)
-
+		err = json.Unmarshal(val, &out)
 		return out, err
 	}
 
