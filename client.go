@@ -254,6 +254,10 @@ func (a *apiClient) SetOptions(opts ClientOpts) error {
 		return err
 	}
 
+	if opts.HTTPClient == nil {
+		opts.HTTPClient = http.DefaultClient
+	}
+
 	a.ClientOpts = opts
 	a.h.SetOptions(clientOptsToHandlerOpts(opts))
 	return nil

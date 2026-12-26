@@ -3,6 +3,8 @@ package inngestgo
 import (
 	"context"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -82,4 +84,23 @@ func TestNewClientKeepsProvidedLogger(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Same(t, provided, c.Options().Logger)
+}
+
+func TestSetOptionsDefaultsHTTPClient(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ids":["evt-1"],"status":200}`))
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(ClientOpts{AppID: "test"})
+	require.NoError(t, err)
+	require.NoError(t, c.SetOptions(ClientOpts{
+		AppID:           "test",
+		EventKey:        StrPtr("key"),
+		EventAPIBaseURL: &srv.URL,
+	}))
+
+	id, err := c.Send(context.Background(), Event{Name: "test/event", Data: map[string]any{"ok": true}})
+	require.NoError(t, err)
+	assert.Equal(t, "evt-1", id)
 }
