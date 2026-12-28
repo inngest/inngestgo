@@ -2,11 +2,15 @@ package inngestgo
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"testing"
 
+	"github.com/inngest/inngest/pkg/enums"
+	"github.com/inngest/inngestgo/internal/sdkrequest"
 	"github.com/inngest/inngestgo/pkg/checkpoint"
 	"github.com/inngest/inngestgo/step"
 	"github.com/stretchr/testify/require"
@@ -77,4 +81,13 @@ func TestServeBufferedStepFailedIsNotRetried(t *testing.T) {
 	// A permanent step failure is not retryable, so the handler must not
 	// ask the server to retry it.
 	require.Equal(t, "true", resp.Header.Get(HeaderKeyNoRetry))
+
+	// Both steps must be reported, so that the failure is recorded and the
+	// buffered step isn't lost.
+	require.Equal(t, http.StatusPartialContent, resp.StatusCode)
+	var ops []sdkrequest.GeneratorOpcode
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&ops))
+	require.Len(t, ops, 2)
+	require.Equal(t, enums.OpcodeStepRun, ops[0].Op)
+	require.Equal(t, enums.OpcodeStepFailed, ops[1].Op)
 }
